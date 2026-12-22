@@ -42,7 +42,7 @@ pipeline spends any time.
 State lives in `.fv/session`, so the skills compose: `/fv-clean` today and
 `/fv-metrics` tomorrow continue one run.
 
-## Two skills that are not stages
+## Three skills that are not stages
 
 They read a session that has already been cleaned and write nothing back. Reach
 for them when a number is in hand and the question is what it means.
@@ -51,6 +51,7 @@ for them when a number is in hand and the question is what it means.
 |---|---|
 | `fv-stats` | Is that difference real? When do students leave? Are newer cohorts worse? Is that a trend? |
 | `fv-cross` | Which *combination* is the problem — this course at that branch, this tutor in that slot |
+| `fv-dropout-reasons` | Why did students stop? Who was nearly done, and who says they will come back? |
 
 `fv-cross` exists because one metric by one dimension cannot see an
 interaction: a branch and a course can each look mildly above average while one

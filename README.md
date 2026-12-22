@@ -75,7 +75,7 @@ CSV runs problem → schema → clean first and says that it did.
 | 7 | Monitoring | `fv-monitor` | KPI hooks and alerts |
 | 8 | Report Writer | `fv-report` | the shareable HTML |
 
-### Two skills that are not stages
+### Three skills that are not stages
 
 They read a run that has already been cleaned and write nothing back. Reach for
 them when a number is in hand and the question is what it means.
@@ -111,6 +111,18 @@ would have fixed the wrong thing.
 
 A cell counts only when it beats **both** of its margins after correction, and
 cells under 30 rows are suppressed and counted, never shown small.
+
+**`/fv-dropout-reasons`** — why did they stop?
+
+Sorts the timetable's free-text `Status & reason` notes into reason groups
+(health, family event, job hours, school or exams, out of town, batch timing,
+fees, no response) by keyword rules, and flags students who were near the end
+of the course or whose note says they will come back. Counts only: the notes
+mention health and family matters, so none is ever printed.
+
+```bash
+python scripts/run_reasons.py --by branch
+```
 
 ## Direct CLI
 
@@ -180,13 +192,14 @@ institute's specification and what is not.
 
 ```
 .claude-plugin/   plugin.json + marketplace.json
-commands/         16 slash commands
-skills/           16 skills — one per stage, plus fv-run, fv-stats, fv-cross,
+commands/         17 slash commands
+skills/           17 skills — one per stage, plus fv-run, fv-stats, fv-cross,
+                  fv-dropout-reasons,
                   and the fv-analysis router
 agents/           the engine: one module per agent, plus session/stages,
                   statistics, multifactor, lifecycle, canonical_maps
 scripts/          run_stage.py (the CLI every skill calls), run_stats.py,
-                  run_cross.py, run_pipeline.py, sample generators
+                  run_cross.py, run_reasons.py, run_pipeline.py, sample generators
 samples/          synthetic sheets that join exactly as the real ones do
 data/             a bundled synthetic admissions sheet to try immediately
 tests/            125 tests, no pytest dependency — `python -m tests.<name>`
@@ -201,6 +214,8 @@ python -m tests.test_statistics             # known-answer statistical tests
 python -m tests.test_multifactor            # planted interactions
 python -m tests.test_lifecycle              # the churn rule
 python -m tests.test_skill_manifest         # skills match the CLI they drive
+python -m tests.test_date_evidence          # day/month order from sheet evidence
+python -m tests.test_stop_reasons           # Not_Coming note reason rules
 ```
 
 Plain asserts, no test dependency. `scripts/sanitize_sample_pii.py --check`

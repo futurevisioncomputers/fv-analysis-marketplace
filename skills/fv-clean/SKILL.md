@@ -75,6 +75,15 @@ rows read, the person-identity basis, and the first few quality notes.
   repeat. Normal for this institute's per-branch receipt books; worth stating.
 - Dropped rows. `dropped_reasons` says why. Rows without any usable date are
   dropped, not silently ignored.
+- A note about the **day/month order** of a date column. Values like
+  `3/11/2026` read two ways. The cleaner decides from, strongest first: the
+  timetable's joining date + course duration − days remaining (one consistent
+  as-of date only under the right order), the column's unambiguous values, and
+  only then the header. A header that contradicts the values is reported — the
+  real fee-receipt header says mm/dd over day-first values. A past-event date
+  (admission, receipt, certificate, enquiry) that lands more than a week in the
+  future is read with day and month swapped. If the note says nothing decides,
+  ask the operator and re-run with `--date-format dmy` or `mdy`.
 - A note that a field was **grouped into reporting buckets** — see below. It
   changes what a breakdown means, so it is never silent.
 
