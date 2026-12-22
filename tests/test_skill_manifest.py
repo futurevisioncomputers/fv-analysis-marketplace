@@ -97,7 +97,7 @@ def test_skills_only_use_flags_the_cli_accepts() -> None:
     # whenever a new entry point does.
     other_cli = set().union(*(
         _cli_flags(script) for script in
-        ("run_pipeline.py", "run_stats.py", "run_cross.py")
+        ("run_pipeline.py", "run_stats.py", "run_cross.py", "run_reasons.py")
     ))
     for name, text in _skill_files().items():
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", text)):

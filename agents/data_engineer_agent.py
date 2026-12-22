@@ -222,6 +222,7 @@ CANONICAL_FIELD_NAMES: Dict[str, str] = {
     "batch_time": "batch_timing",
     "enquiry_date": "enquiry_date",
     "record_timestamp": "record_timestamp",
+    "submission_key": "submission_key",
     "admission_date": "admission_date",
     "joining_date": "joining_date",
     "dob": "date_of_birth",
@@ -301,6 +302,24 @@ DATE_ROLES = (
     "enquiry_date",
     "dob",
 )
+
+# Dates that record something that already happened. One of these more than a
+# week in the future is a mis-read day/month order, not a booking.
+PAST_EVENT_DATE_ROLES = ("admission_date", "receipt_date", "issue_date", "enquiry_date")
+FUTURE_GRACE_DAYS = 7
+
+# Day/month order written in a header, e.g. "Date of Joining (MM/DD/YY)".
+# Headers are a hint only: the real fee receipts say mm/dd and hold day-first
+# values, so evidence in the values always wins over the header.
+_HEADER_DMY_RE = re.compile(r"\bdd\s*[/\-.]\s*mm", re.IGNORECASE)
+_HEADER_MDY_RE = re.compile(r"\bmm\s*[/\-.]\s*dd", re.IGNORECASE)
+
+# Remaining-days check: the timetable's `Days Remaning` is a live formula
+# (joining + duration - TODAY()), so joining + duration - remaining is the same
+# "as of" date on every row, but only under the right day/month order.
+REMAINING_CHECK_MIN_ROWS = 5        # ambiguous rows needed before it may decide
+REMAINING_CHECK_MAX_SPREAD = 2.0    # days; the winning order must be this tight
+REMAINING_CHECK_MIN_GAP = 10.0      # days; the losing order must be this loose
 
 # Numeric/money roles to coerce (strip currency, commas) before analysis.
 MONEY_ROLES = ("amount", "paid", "pending")
@@ -788,6 +807,7 @@ class DataEngineerAgent:
             )
 
         df = self._parse_dates(df, roles, known_issues, date_format)
+        self._derive_submission_key(df, roles, known_issues)
         df = self._normalize_money(df, roles, known_issues)
         self._derive_amount_collected(df, roles, known_issues)
         self._derive_default_flag(df, roles, known_issues)
@@ -1497,7 +1517,19 @@ class DataEngineerAgent:
             col = roles.get(role)
             if not col:
                 continue
-            parsed, mixed = self._smart_parse_date_series(df[col], date_format)
+            ambiguous_order = None
+            if not date_format:
+                ambiguous_order, notes = self._infer_ambiguous_order(df, roles, role, col)
+                issues.extend(notes)
+            parsed, mixed = self._smart_parse_date_series(
+                df[col], date_format, ambiguous_order=ambiguous_order)
+            if not date_format and role in PAST_EVENT_DATE_ROLES:
+                parsed, flipped = self._flip_impossible_future(df[col], parsed)
+                if flipped:
+                    issues.append(
+                        f"{role} '{col}': {flipped} date(s) read the column's way "
+                        f"fell more than {FUTURE_GRACE_DAYS} days in the future, "
+                        "so they were read with day and month swapped")
             parsed, out_of_range = self._enforce_date_bounds(parsed, role)
             bad = int(parsed.isna().sum()) - out_of_range
             df[col] = parsed
@@ -1545,7 +1577,12 @@ class DataEngineerAgent:
     # Matches D?/M?/Y or D?-M?-Y style numeric dates (the only ambiguous case).
     _NUMERIC_DATE_RE = re.compile(r"^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\s*$")
 
-    def _smart_parse_date_series(self, series: pd.Series, date_format: Optional[str] = None):
+    def _smart_parse_date_series(
+        self,
+        series: pd.Series,
+        date_format: Optional[str] = None,
+        ambiguous_order: Optional[str] = None,
+    ):
         """Parse a date column that may MIX M/D/Y and D/M/Y in the same field.
 
         When `date_format` is supplied ("mdy"/"dmy"/"iso"), the order is forced
@@ -1600,6 +1637,11 @@ class DataEngineerAgent:
             return parsed, ""
 
         majority_dayfirst = first_votes >= month_votes
+        # Stronger evidence from elsewhere in the sheet (the remaining-days
+        # check, or a header when no value decides) settles ambiguous values.
+        # Unambiguous values are still read by their own impossible field.
+        if ambiguous_order in ("dmy", "mdy"):
+            majority_dayfirst = ambiguous_order == "dmy"
         mixed = first_votes > 0 and month_votes > 0
 
         out = []
@@ -1625,6 +1667,272 @@ class DataEngineerAgent:
         parsed = pd.Series(out, index=series.index, dtype="datetime64[ns]")
         label = "dayfirst" if majority_dayfirst else "monthfirst"
         return parsed, (label if mixed else "")
+
+    @classmethod
+    def _split_numeric_date(cls, val: Any) -> Optional[Tuple[int, int, int]]:
+        """(first, second, year) for an `a/b/y` value, else None."""
+        if not isinstance(val, str):
+            return None
+        m = cls._NUMERIC_DATE_RE.match(val)
+        if not m:
+            return None
+        year = int(m.group(3))
+        if year < 100:
+            year += 2000
+        return int(m.group(1)), int(m.group(2)), year
+
+    @staticmethod
+    def _build_date(day: int, month: int, year: int) -> Optional[pd.Timestamp]:
+        try:
+            return pd.Timestamp(year=year, month=month, day=day)
+        except (ValueError, OverflowError):
+            return None
+
+    def _order_votes(self, raw: pd.Series) -> Tuple[int, int, pd.Series]:
+        """Day-first votes, month-first votes, and the mask of values whose
+        order genuinely matters (both fields <= 12 and not equal)."""
+        first_votes = month_votes = 0
+        ambiguous = []
+        for val in raw:
+            parts = self._split_numeric_date(val)
+            if parts is None:
+                ambiguous.append(False)
+                continue
+            a, b, _ = parts
+            if a > 12 and b <= 12:
+                first_votes += 1
+            elif b > 12 and a <= 12:
+                month_votes += 1
+            ambiguous.append(a <= 12 and b <= 12 and a != b)
+        return first_votes, month_votes, pd.Series(ambiguous, index=raw.index)
+
+    def _order_from_remaining_days(
+        self,
+        raw: pd.Series,
+        duration: pd.Series,
+        remaining: pd.Series,
+        ambiguous: pd.Series,
+    ) -> Optional[Tuple[str, str]]:
+        """Decide day/month order from joining + duration - remaining days.
+
+        Under the right order every row implies the same "as of" date (the day
+        the sheet's TODAY() was evaluated); under the wrong one the implied
+        dates scatter by months. Returns (order, detail) or None when the rows
+        are too few or the evidence is not clear-cut.
+        """
+        dur = pd.to_numeric(duration, errors="coerce")
+        rem = pd.to_numeric(remaining, errors="coerce")
+        use = ambiguous & dur.notna() & rem.notna()
+        if int(use.sum()) < REMAINING_CHECK_MIN_ROWS:
+            return None
+        as_of = {"mdy": [], "dmy": []}
+        for idx in raw.index[use]:
+            a, b, year = self._split_numeric_date(raw[idx])
+            offset = pd.Timedelta(days=float(dur[idx]) - float(rem[idx]))
+            mdy = self._build_date(b, a, year)
+            dmy = self._build_date(a, b, year)
+            if mdy is None or dmy is None:
+                continue
+            as_of["mdy"].append(mdy + offset)
+            as_of["dmy"].append(dmy + offset)
+        if len(as_of["mdy"]) < REMAINING_CHECK_MIN_ROWS:
+            return None
+
+        def spread(values: List[pd.Timestamp]) -> float:
+            stamps = pd.Series(values)
+            # Timedelta division is unit-safe; pandas 3 stores microseconds.
+            days = (stamps - stamps.min()) / pd.Timedelta(days=1)
+            return float((days - days.median()).abs().median())
+
+        s_mdy, s_dmy = spread(as_of["mdy"]), spread(as_of["dmy"])
+        best, worst = ("mdy", "dmy") if s_mdy <= s_dmy else ("dmy", "mdy")
+        s_best, s_worst = min(s_mdy, s_dmy), max(s_mdy, s_dmy)
+        if s_best > REMAINING_CHECK_MAX_SPREAD or s_worst < REMAINING_CHECK_MIN_GAP:
+            return None
+        n = len(as_of[best])
+        words = {"mdy": "month first", "dmy": "day first"}
+        detail = (f"{n} rows agree within {s_best:.0f} day(s) read {words[best]}, "
+                  f"but scatter by {s_worst:.0f} days read {words[worst]}")
+        return best, detail
+
+    def _infer_ambiguous_order(
+        self,
+        df: pd.DataFrame,
+        roles: Mapping[str, str],
+        role: str,
+        col: str,
+    ) -> Tuple[Optional[str], List[str]]:
+        """Pick the order for values like 3/11/2026 from evidence beyond the
+        votes of unambiguous values. Returns (order or None, issue notes).
+
+        Evidence, strongest first:
+        1. joining + course duration - days remaining (timetable sheets).
+        2. Unambiguous values in the column (the existing majority vote; this
+           method returns None and lets the vote stand).
+        3. The header, e.g. "(MM/DD/YY)", only when no value decides.
+        A header that contradicts the values is reported, because the real
+        fee-receipt sheet says mm/dd over day-first values.
+        """
+        notes: List[str] = []
+        raw = df[col].astype("string")
+        first_votes, month_votes, ambiguous = self._order_votes(raw)
+        n_ambiguous = int(ambiguous.sum())
+        if n_ambiguous == 0:
+            return None, notes
+
+        names = {"dmy": "day first", "mdy": "month first"}
+        header = str(col)
+        header_order = ("dmy" if _HEADER_DMY_RE.search(header)
+                        else "mdy" if _HEADER_MDY_RE.search(header) else None)
+        data_order = ("dmy" if first_votes > month_votes
+                      else "mdy" if month_votes > first_votes else None)
+        decided = first_votes + month_votes
+        if header_order and data_order and header_order != data_order and decided >= 3:
+            notes.append(
+                f"{role} '{col}': the header says {names[header_order]}, but "
+                f"{max(first_votes, month_votes)} value(s) can only be read "
+                f"{names[data_order]}; the values were trusted over the header")
+
+        remaining = None
+        if role == "joining_date" and roles.get("course_duration") and roles.get("days_remaining"):
+            remaining = self._order_from_remaining_days(
+                raw, df[roles["course_duration"]], df[roles["days_remaining"]], ambiguous)
+        if remaining:
+            order, detail = remaining
+            if data_order and order != data_order:
+                notes.append(
+                    f"{role} '{col}': the remaining-days check and the "
+                    "unambiguous values disagree; the remaining-days check was used")
+            notes.append(
+                f"{role} '{col}': {n_ambiguous} date(s) that could be read either "
+                f"way were read {names[order]}, because joining date + course "
+                f"duration - days remaining only lines up that way ({detail})")
+            return order, notes
+
+        if data_order:
+            return None, notes
+        if header_order:
+            notes.append(
+                f"{role} '{col}': no value decides the day/month order, so "
+                f"{n_ambiguous} date(s) were read {names[header_order]} as the "
+                "header says")
+            return header_order, notes
+        notes.append(
+            f"{role} '{col}': {n_ambiguous} date(s) could be read either way and "
+            "nothing in the sheet decides; they were read day first. Pass "
+            "--date-format to set it")
+        return None, notes
+
+    def _flip_impossible_future(
+        self, raw_series: pd.Series, parsed: pd.Series
+    ) -> Tuple[pd.Series, int]:
+        """Swap day and month for an ambiguous past-event date that the column
+        order put in the future when the swapped reading is not."""
+        if parsed.empty or not pd.api.types.is_datetime64_any_dtype(parsed):
+            return parsed, 0
+        limit = pd.Timestamp.today().normalize() + pd.Timedelta(days=FUTURE_GRACE_DAYS)
+        raw = raw_series.astype("string")
+        out = parsed.copy()
+        flipped = 0
+        for idx in parsed.index[parsed.notna() & (parsed > limit)]:
+            parts = self._split_numeric_date(raw[idx])
+            if parts is None:
+                continue
+            a, b, year = parts
+            if a > 12 or b > 12 or a == b:
+                continue
+            current = parsed[idx]
+            # The other reading of the same digits.
+            if current.day == a and current.month == b:
+                other = self._build_date(b, a, year)
+            else:
+                other = self._build_date(a, b, year)
+            if other is not None and other <= limit:
+                out[idx] = other
+                flipped += 1
+        return out, flipped
+
+    # A form-submission timestamp: date, then an optional time to the second.
+    _NUMERIC_STAMP_RE = re.compile(
+        r"^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})"
+        r"(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*$")
+
+    def _derive_submission_key(
+        self, df: pd.DataFrame, roles: Dict[str, str], issues: List[str]
+    ) -> None:
+        """Turn the form `Timestamp` into a key every sheet can share.
+
+        The admission form stamps each submission to the second, and staff copy
+        that same stamp into student-data and the timetable, so it identifies
+        one admission across all three. The sheets write it differently: the
+        admission form day first (05/10/2026 14:55:50), student-data and the
+        timetable month first (10/5/2026 14:55:50). Each column's order is
+        decided by its own unambiguous values, the same way dates are, and the
+        key is written as `YYYY-MM-DD HH:MM:SS` so the three spellings meet.
+        """
+        col = roles.get("record_timestamp")
+        if not col or col not in df.columns:
+            return
+        raw = df[col]
+        parts: List[Optional[Tuple[int, int, int, int, int, int]]] = []
+        first_votes = month_votes = 0
+        for val in raw:
+            # An xlsx read hands over real datetimes; keep them as they are.
+            if hasattr(val, "strftime") and not isinstance(val, str) and not pd.isna(val):
+                parts.append(("ts", val))  # type: ignore[arg-type]
+                continue
+            m = self._NUMERIC_STAMP_RE.match(val) if isinstance(val, str) else None
+            if not m:
+                parts.append(None)
+                continue
+            a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            y = y + 2000 if y < 100 else y
+            hh, mm, ss = (int(m.group(i)) if m.group(i) else 0 for i in (4, 5, 6))
+            if a > 12 and b <= 12:
+                first_votes += 1
+            elif b > 12 and a <= 12:
+                month_votes += 1
+            parts.append((a, b, y, hh, mm, ss))
+
+        header = str(col)
+        if first_votes != month_votes:
+            dayfirst = first_votes > month_votes
+        elif _HEADER_MDY_RE.search(header):
+            dayfirst = False
+        else:
+            dayfirst = True
+
+        keys: List[Any] = []
+        for part in parts:
+            if part is None:
+                keys.append(np.nan)
+                continue
+            if part[0] == "ts":
+                keys.append(part[1].strftime("%Y-%m-%d %H:%M:%S"))
+                continue
+            a, b, y, hh, mm, ss = part
+            if a > 12 and b <= 12:
+                day, month = a, b
+            elif b > 12 and a <= 12:
+                day, month = b, a
+            else:
+                day, month = (a, b) if dayfirst else (b, a)
+            try:
+                keys.append(pd.Timestamp(year=y, month=month, day=day, hour=hh,
+                                         minute=mm, second=ss)
+                            .strftime("%Y-%m-%d %H:%M:%S"))
+            except (ValueError, OverflowError):
+                keys.append(np.nan)
+
+        df["submission_key"] = pd.Series(keys, index=df.index, dtype="object")
+        roles["submission_key"] = "submission_key"
+        n = int(df["submission_key"].notna().sum())
+        if n:
+            order = "day first" if dayfirst else "month first"
+            issues.append(
+                f"'{col}' kept as submission_key ({n} row(s), read {order}): the "
+                "form timestamp that links admission form, student-data and "
+                "timetable rows for one admission")
 
     @staticmethod
     def _to_datetime_mixed(values: pd.Series, dayfirst: bool = False) -> pd.Series:
@@ -3186,6 +3494,8 @@ class DataEngineerAgent:
         key = "__lifecycle_identity_key"
         left = left.copy()
         right = right.copy()
+        by_timestamp = self._bridge_by_submission_key(
+            left, right, lc_course, rc_course)
         left[key] = self._composite_key(left, ["person_id", lc_course])
         right[key] = self._composite_key(right, ["person_id", rc_course])
 
@@ -3209,6 +3519,9 @@ class DataEngineerAgent:
             relation or {"confidence": "medium", "keys": ["person_id", "course"]},
         )
         join_detail["match_method"] = "person_course"
+        if by_timestamp:
+            join_detail["match_method"] = "submission_timestamp_then_person_course"
+            join_detail["bridged_by_timestamp"] = by_timestamp
         if upgraded:
             join_detail["course_upgrades_matched"] = upgraded
         if join_detail.get("status") == "accepted":
@@ -3223,6 +3536,52 @@ class DataEngineerAgent:
                 f"share one lifecycle label"
             )
         return merged.drop(columns=[key], errors="ignore"), join_detail
+
+    @staticmethod
+    def _bridge_by_submission_key(
+        left: pd.DataFrame,
+        right: pd.DataFrame,
+        left_course: str,
+        right_course: str,
+    ) -> int:
+        """Give roster rows the master's identity where the form timestamp says
+        they are the same admission. Returns how many rows it corrected.
+
+        Name + mobile stays the main bridge: the Not_Coming tabs carry no
+        timestamp. But where a roster row has one and it matches exactly one
+        person on the master, a retyped name or a changed phone no longer
+        breaks the link. The course is taken too only when the timestamp
+        belongs to a single master row, since one form can admit a student to
+        two courses.
+        """
+        if "submission_key" not in left.columns or "submission_key" not in right.columns:
+            return 0
+        master = left[["submission_key", "person_id", left_course]].dropna(
+            subset=["submission_key"])
+        if master.empty:
+            return 0
+        people = master.groupby("submission_key")["person_id"].nunique()
+        single_person = people[people == 1].index
+        rows = master.groupby("submission_key").size()
+        single_row = set(rows[rows == 1].index)
+        person_of = (master[master["submission_key"].isin(single_person)]
+                     .drop_duplicates("submission_key")
+                     .set_index("submission_key")["person_id"])
+        course_of = (master[master["submission_key"].isin(single_row)]
+                     .set_index("submission_key")[left_course])
+        changed = 0
+        for idx, stamp in right["submission_key"].items():
+            if pd.isna(stamp) or stamp not in person_of.index:
+                continue
+            fixed = False
+            if right.at[idx, "person_id"] != person_of[stamp]:
+                right.at[idx, "person_id"] = person_of[stamp]
+                fixed = True
+            if stamp in single_row and right.at[idx, right_course] != course_of[stamp]:
+                right.at[idx, right_course] = course_of[stamp]
+                fixed = True
+            changed += int(fixed)
+        return changed
 
     @staticmethod
     def _rekey_course_upgrades(
@@ -3306,6 +3665,18 @@ class DataEngineerAgent:
         right_name: str,
         relation: Optional[Mapping[str, Any]],
     ) -> Tuple[pd.DataFrame, JsonDict]:
+        # The form timestamp is copied onto student-data for every admission,
+        # so it matches to the second even when a name or phone was retyped.
+        if ("submission_key" in left_roles and "submission_key" in right_roles
+                and "submission_key" in left.columns and "submission_key" in right.columns):
+            merged, detail = self._left_join_source(
+                left, right, "submission_key", "submission_key", right_name,
+                "admission", relation or {"confidence": "high", "keys": ["submission_key"]},
+            )
+            if detail.get("status") == "accepted":
+                detail["match_method"] = "submission_timestamp"
+                return merged, detail
+
         for role in ("student_mobile", "email", "name"):
             lcol, rcol = left_roles.get(role), right_roles.get(role)
             if lcol and rcol and lcol in left.columns and rcol in right.columns:
