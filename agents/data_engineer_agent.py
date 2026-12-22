@@ -222,6 +222,7 @@ CANONICAL_FIELD_NAMES: Dict[str, str] = {
     "batch_time": "batch_timing",
     "enquiry_date": "enquiry_date",
     "record_timestamp": "record_timestamp",
+    "submission_key": "submission_key",
     "admission_date": "admission_date",
     "joining_date": "joining_date",
     "dob": "date_of_birth",
@@ -806,6 +807,7 @@ class DataEngineerAgent:
             )
 
         df = self._parse_dates(df, roles, known_issues, date_format)
+        self._derive_submission_key(df, roles, known_issues)
         df = self._normalize_money(df, roles, known_issues)
         self._derive_amount_collected(df, roles, known_issues)
         self._derive_default_flag(df, roles, known_issues)
@@ -1849,6 +1851,88 @@ class DataEngineerAgent:
                 out[idx] = other
                 flipped += 1
         return out, flipped
+
+    # A form-submission timestamp: date, then an optional time to the second.
+    _NUMERIC_STAMP_RE = re.compile(
+        r"^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})"
+        r"(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*$")
+
+    def _derive_submission_key(
+        self, df: pd.DataFrame, roles: Dict[str, str], issues: List[str]
+    ) -> None:
+        """Turn the form `Timestamp` into a key every sheet can share.
+
+        The admission form stamps each submission to the second, and staff copy
+        that same stamp into student-data and the timetable, so it identifies
+        one admission across all three. The sheets write it differently: the
+        admission form day first (05/10/2026 14:55:50), student-data and the
+        timetable month first (10/5/2026 14:55:50). Each column's order is
+        decided by its own unambiguous values, the same way dates are, and the
+        key is written as `YYYY-MM-DD HH:MM:SS` so the three spellings meet.
+        """
+        col = roles.get("record_timestamp")
+        if not col or col not in df.columns:
+            return
+        raw = df[col]
+        parts: List[Optional[Tuple[int, int, int, int, int, int]]] = []
+        first_votes = month_votes = 0
+        for val in raw:
+            # An xlsx read hands over real datetimes; keep them as they are.
+            if hasattr(val, "strftime") and not isinstance(val, str) and not pd.isna(val):
+                parts.append(("ts", val))  # type: ignore[arg-type]
+                continue
+            m = self._NUMERIC_STAMP_RE.match(val) if isinstance(val, str) else None
+            if not m:
+                parts.append(None)
+                continue
+            a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            y = y + 2000 if y < 100 else y
+            hh, mm, ss = (int(m.group(i)) if m.group(i) else 0 for i in (4, 5, 6))
+            if a > 12 and b <= 12:
+                first_votes += 1
+            elif b > 12 and a <= 12:
+                month_votes += 1
+            parts.append((a, b, y, hh, mm, ss))
+
+        header = str(col)
+        if first_votes != month_votes:
+            dayfirst = first_votes > month_votes
+        elif _HEADER_MDY_RE.search(header):
+            dayfirst = False
+        else:
+            dayfirst = True
+
+        keys: List[Any] = []
+        for part in parts:
+            if part is None:
+                keys.append(np.nan)
+                continue
+            if part[0] == "ts":
+                keys.append(part[1].strftime("%Y-%m-%d %H:%M:%S"))
+                continue
+            a, b, y, hh, mm, ss = part
+            if a > 12 and b <= 12:
+                day, month = a, b
+            elif b > 12 and a <= 12:
+                day, month = b, a
+            else:
+                day, month = (a, b) if dayfirst else (b, a)
+            try:
+                keys.append(pd.Timestamp(year=y, month=month, day=day, hour=hh,
+                                         minute=mm, second=ss)
+                            .strftime("%Y-%m-%d %H:%M:%S"))
+            except (ValueError, OverflowError):
+                keys.append(np.nan)
+
+        df["submission_key"] = pd.Series(keys, index=df.index, dtype="object")
+        roles["submission_key"] = "submission_key"
+        n = int(df["submission_key"].notna().sum())
+        if n:
+            order = "day first" if dayfirst else "month first"
+            issues.append(
+                f"'{col}' kept as submission_key ({n} row(s), read {order}): the "
+                "form timestamp that links admission form, student-data and "
+                "timetable rows for one admission")
 
     @staticmethod
     def _to_datetime_mixed(values: pd.Series, dayfirst: bool = False) -> pd.Series:
@@ -3410,6 +3494,8 @@ class DataEngineerAgent:
         key = "__lifecycle_identity_key"
         left = left.copy()
         right = right.copy()
+        by_timestamp = self._bridge_by_submission_key(
+            left, right, lc_course, rc_course)
         left[key] = self._composite_key(left, ["person_id", lc_course])
         right[key] = self._composite_key(right, ["person_id", rc_course])
 
@@ -3433,6 +3519,9 @@ class DataEngineerAgent:
             relation or {"confidence": "medium", "keys": ["person_id", "course"]},
         )
         join_detail["match_method"] = "person_course"
+        if by_timestamp:
+            join_detail["match_method"] = "submission_timestamp_then_person_course"
+            join_detail["bridged_by_timestamp"] = by_timestamp
         if upgraded:
             join_detail["course_upgrades_matched"] = upgraded
         if join_detail.get("status") == "accepted":
@@ -3447,6 +3536,52 @@ class DataEngineerAgent:
                 f"share one lifecycle label"
             )
         return merged.drop(columns=[key], errors="ignore"), join_detail
+
+    @staticmethod
+    def _bridge_by_submission_key(
+        left: pd.DataFrame,
+        right: pd.DataFrame,
+        left_course: str,
+        right_course: str,
+    ) -> int:
+        """Give roster rows the master's identity where the form timestamp says
+        they are the same admission. Returns how many rows it corrected.
+
+        Name + mobile stays the main bridge: the Not_Coming tabs carry no
+        timestamp. But where a roster row has one and it matches exactly one
+        person on the master, a retyped name or a changed phone no longer
+        breaks the link. The course is taken too only when the timestamp
+        belongs to a single master row, since one form can admit a student to
+        two courses.
+        """
+        if "submission_key" not in left.columns or "submission_key" not in right.columns:
+            return 0
+        master = left[["submission_key", "person_id", left_course]].dropna(
+            subset=["submission_key"])
+        if master.empty:
+            return 0
+        people = master.groupby("submission_key")["person_id"].nunique()
+        single_person = people[people == 1].index
+        rows = master.groupby("submission_key").size()
+        single_row = set(rows[rows == 1].index)
+        person_of = (master[master["submission_key"].isin(single_person)]
+                     .drop_duplicates("submission_key")
+                     .set_index("submission_key")["person_id"])
+        course_of = (master[master["submission_key"].isin(single_row)]
+                     .set_index("submission_key")[left_course])
+        changed = 0
+        for idx, stamp in right["submission_key"].items():
+            if pd.isna(stamp) or stamp not in person_of.index:
+                continue
+            fixed = False
+            if right.at[idx, "person_id"] != person_of[stamp]:
+                right.at[idx, "person_id"] = person_of[stamp]
+                fixed = True
+            if stamp in single_row and right.at[idx, right_course] != course_of[stamp]:
+                right.at[idx, right_course] = course_of[stamp]
+                fixed = True
+            changed += int(fixed)
+        return changed
 
     @staticmethod
     def _rekey_course_upgrades(
@@ -3530,6 +3665,18 @@ class DataEngineerAgent:
         right_name: str,
         relation: Optional[Mapping[str, Any]],
     ) -> Tuple[pd.DataFrame, JsonDict]:
+        # The form timestamp is copied onto student-data for every admission,
+        # so it matches to the second even when a name or phone was retyped.
+        if ("submission_key" in left_roles and "submission_key" in right_roles
+                and "submission_key" in left.columns and "submission_key" in right.columns):
+            merged, detail = self._left_join_source(
+                left, right, "submission_key", "submission_key", right_name,
+                "admission", relation or {"confidence": "high", "keys": ["submission_key"]},
+            )
+            if detail.get("status") == "accepted":
+                detail["match_method"] = "submission_timestamp"
+                return merged, detail
+
         for role in ("student_mobile", "email", "name"):
             lcol, rcol = left_roles.get(role), right_roles.get(role)
             if lcol and rcol and lcol in left.columns and rcol in right.columns:

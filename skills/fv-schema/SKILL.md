@@ -21,6 +21,14 @@ roles, and — with several sheets — which keys join them.
   rows match. The estate has one weak edge — enquiry → admission by phone,
   which recovers roughly 78–81% — so a join here is a measured coverage, not a
   promise.
+- **How each sheet was matched** (`match_method` on each accepted join).
+  Student-data, fees and certificates join on Student-ID. The admission form
+  and the timetable join first on `submission_timestamp`: the form's
+  Timestamp, which staff copy onto student-data and the timetable for the same
+  admission, read in each sheet's own day/month order. Name + mobile is the
+  fallback, and the only link for timetable tabs with no Timestamp, such as
+  Not_Coming. `bridged_by_timestamp` counts roster rows whose name or phone
+  had been retyped and were matched by their timestamp instead.
 - `dataset_mode`: `institute` when the sheet matches the known shape, `generic`
   when the Analyst is falling back to whatever columns exist.
 
