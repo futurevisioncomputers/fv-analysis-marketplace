@@ -309,8 +309,8 @@ PAST_EVENT_DATE_ROLES = ("admission_date", "receipt_date", "issue_date", "enquir
 FUTURE_GRACE_DAYS = 7
 
 # Day/month order written in a header, e.g. "Date of Joining (MM/DD/YY)".
-# Headers are a hint only: the real fee receipts say mm/dd and hold day-first
-# values, so evidence in the values always wins over the header.
+# Headers are a hint only: a header is typed once while the column is filled
+# by many people over years, so evidence in the values always wins over it.
 _HEADER_DMY_RE = re.compile(r"\bdd\s*[/\-.]\s*mm", re.IGNORECASE)
 _HEADER_MDY_RE = re.compile(r"\bmm\s*[/\-.]\s*dd", re.IGNORECASE)
 
@@ -1770,8 +1770,11 @@ class DataEngineerAgent:
         2. Unambiguous values in the column (the existing majority vote; this
            method returns None and lets the vote stand).
         3. The header, e.g. "(MM/DD/YY)", only when no value decides.
-        A header that contradicts the values is reported, because the real
-        fee-receipt sheet says mm/dd over day-first values.
+        A header that contradicts the values is reported, so a header that has
+        drifted from how staff actually type is caught. On the real sheets the
+        headers that state an order (joining and receipt dates, MM/DD) agree
+        with their values; the certificate issue date has no header hint and is
+        day first.
         """
         notes: List[str] = []
         raw = df[col].astype("string")

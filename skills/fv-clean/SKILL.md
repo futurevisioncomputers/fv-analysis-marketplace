@@ -79,8 +79,10 @@ rows read, the person-identity basis, and the first few quality notes.
   `3/11/2026` read two ways. The cleaner decides from, strongest first: the
   timetable's joining date + course duration − days remaining (one consistent
   as-of date only under the right order), the column's unambiguous values, and
-  only then the header. A header that contradicts the values is reported — the
-  real fee-receipt header says mm/dd over day-first values. A past-event date
+  only then the header. A header that contradicts the values is reported. On
+  the institute's sheets, joining and receipt dates are month first (their
+  MM/DD headers agree), the admission form and certificate issue dates are day
+  first. A past-event date
   (admission, receipt, certificate, enquiry) that lands more than a week in the
   future is read with day and month swapped. If the note says nothing decides,
   ask the operator and re-run with `--date-format dmy` or `mdy`.

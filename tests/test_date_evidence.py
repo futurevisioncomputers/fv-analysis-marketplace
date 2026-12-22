@@ -2,10 +2,10 @@
 
 The institute's sheets write the same kind of date two ways: the timetable's
 joining dates are month first (3/11/2026 is 11 March, which is what its live
-`Days Remaning` formula agrees with), while the admission form and the fee
-receipts are day first, and the receipt header says mm/dd over day-first
-values. A column whose every value is ambiguous used to fall back to day
-first; these tests pin the evidence that now decides it instead.
+`Days Remaning` formula agrees with), as are fee receipts and student-data,
+while the admission form and the certificate issue dates are day first. A
+column whose every value is ambiguous used to fall back to day first; these
+tests pin the evidence that now decides it instead.
 
 Run: python -m tests.test_date_evidence   (plain asserts, no pytest dep)
 """
@@ -76,7 +76,7 @@ def test_header_hint_used_when_nothing_else_decides() -> None:
 
 
 def test_values_beat_a_wrong_header_and_say_so() -> None:
-    """The real fees-recpit header says mm/dd over day-first values."""
+    """A header that has drifted from how the column is typed is reported."""
     header = "date of receipt (mm/dd/yy)"
     df = pd.DataFrame({header: ["13/4/2022", "25/4/2022", "30/5/2022", "1/4/2022"]})
     issues: list = []
