@@ -61,6 +61,18 @@ def test_columns_and_words_match_the_dashboard() -> None:
     assert report["rows"] == 3
 
 
+def test_only_the_plugin_groups() -> None:
+    frame = _frame()
+    frame["Course Category"] = ["Programming", "Accounting", "Advanced Excel"]
+    frame["How did you know"] = ["Google", "my friend", None]
+    roles = dict(ROLES, course_category="Course Category", source="How did you know")
+    table, _ = dx.build_export(frame, roles, detect=DataEngineerAgent()._detect_roles)
+    assert list(table["course_group"]) == [
+        "Programming & Development", "Accounting & Finance", "Office & Productivity"]
+    assert list(table["source"]) == ["Online/Google/Social", "Referral", "Walk-in"]
+    assert not {"course_category", "course_group_fv", "source_group_fv"} & set(table.columns)
+
+
 def test_stop_reason_group_without_the_note() -> None:
     table, _ = _export()
     assert table.iloc[1]["stop_reason_group"] == "Health or medical"

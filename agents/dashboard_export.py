@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import pandas as pd
 
+from . import canonical_maps as cm
 from . import stop_reasons as sr
 
 # role -> exported column name. Order is the column order of the export.
@@ -35,12 +36,11 @@ EXPORT_ROLES: Tuple[Tuple[str, str], ...] = (
     ("joining_date", "join_date"),
     ("branch", "branch"),
     ("course", "course"),
-    ("course_category", "course_category"),
-    ("course_category_derived", "course_group_fv"),
+    ("course_category_derived", "course_group"),
     ("faculty", "faculty"),
     ("batch_time", "batch_time"),
     ("mode", "mode"),
-    ("source", "source_group_fv"),
+    ("source", "source"),
     ("education", "education_level"),
     ("occupation", "occupation"),
     ("amount", "total_fee"),
@@ -143,6 +143,8 @@ def build_export(frame: pd.DataFrame, roles: Mapping[str, str],
         out[name] = values
         used.append(name)
 
+    _apply_plugin_groups(frame, roles, out, used)
+
     for name in DATE_EXPORTS:
         if name in out.columns:
             out[name] = _iso(out[name])
@@ -194,6 +196,28 @@ def build_export(frame: pd.DataFrame, roles: Mapping[str, str],
         "left_out": sorted(n for r, n in EXPORT_ROLES if n not in used),
     }
     return out.reset_index(drop=True), report
+
+
+def _apply_plugin_groups(frame: pd.DataFrame, roles: Mapping[str, str],
+                         out: pd.DataFrame, used: List[str]) -> None:
+    """Course and source in the plugin's groups, and only those.
+
+    Decided Dec 22, 2026: the dashboard and the plugin both report on the
+    plugin's 8 course categories and 3 lead sources. The cleaner already
+    writes them; this derives them from the raw values when a session did not
+    (an older session, or a column the cleaner left alone), so the export never
+    carries a sheet's own course or source wording in their place.
+    """
+    if "course_group" not in out.columns and roles.get("course"):
+        courses = _coalesce(frame, roles["course"])
+        if courses is not None and courses.notna().any():
+            out["course_group"] = courses.map(cm.canonicalize_course_category)
+            used.append("course_group")
+    if "source" in out.columns:
+        buckets = set(cm.LEAD_SOURCE_BUCKETS)
+        out["source"] = out["source"].map(
+            lambda v: v if v in buckets else cm.canonicalize_lead_source(
+                v if isinstance(v, str) else None))
 
 
 def check_no_personal_data(table: pd.DataFrame) -> None:

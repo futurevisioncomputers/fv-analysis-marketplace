@@ -29,14 +29,16 @@ receipts and certificates; the form **Timestamp** (read in each sheet's own
 day/month order) between the admission form, student-data and the timetable;
 name + mobile where a tab has no Timestamp (Not_Coming, NOT TO ENTERTRAIN).
 
-## Group lists that still differ
+## Group lists
 
-These are reporting policy, so they are the institute's to settle. Until then
-the export carries both: the sheet's own column and the plugin's
-`course_group_fv` / `source_group_fv` beside it.
+Decided Dec 22, 2026: the dashboard and the plugin both use the plugin's
+groups. The export's `course_group` is one of the 8 course categories and its
+`source` one of the 3 lead sources. The rules are in
+`agents/canonical_maps.py` (`COURSE_CATEGORIES`, `_CATEGORY_ANCHORS`,
+`_LEAD_SOURCE_RULES`).
 
-| Field | Dashboard groups | fv-analysis groups |
-|---|---|---|
-| Course | Programming · Basic · Accounting · Advanced Excel · Data Analysis · Digital Marketing · Graphic Designing · School course · Other | Programming & Development · Design & Creative · Digital Marketing · Data & Analytics · Accounting & Finance · Office & Productivity · Foundational/School · Other |
-| Lead source | Google / Online · Social media · Old student · Friends / Reference · Reference or other · Walk-in / Hoarding · Old enquiry · Not recorded | Online/Google/Social · Referral · Walk-in |
-| Learning status | Studying · Completed · Not coming · Do not take back | active · completed · not_coming · not_to_entertain (the export uses the dashboard words) |
+| Field | Groups |
+|---|---|
+| Course (`course_group`) | Programming & Development · Design & Creative · Digital Marketing · Data & Analytics · Accounting & Finance · Office & Productivity · Foundational/School · Other |
+| Lead source (`source`) | Online/Google/Social · Referral · Walk-in, and blank when the form says "Other" or "Unknown" |
+| Learning status (`status`) | Studying · Completed · Not coming · Do not take back (the plugin's active · completed · not_coming · not_to_entertain, in the dashboard's words) |

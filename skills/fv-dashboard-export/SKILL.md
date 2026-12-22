@@ -21,7 +21,7 @@ CSV (default `fv_dashboard_export.csv` in the session's artifacts). `--session
 One row per enrolment, with the columns the "FV Dashboard Data" sheet already
 uses wherever the session has them: `student_id`, `form_timestamp`,
 `join_date`, `month`, `year`, `quarter`, `branch`, `course`,
-`course_category`, `faculty`, `batch_time`, `mode`, `education_level`,
+`course_group`, `source`, `faculty`, `batch_time`, `mode`, `education_level`,
 `occupation`, `total_fee`, `paid`, `pending`, `certificate_issue_date`,
 `duration_days`, `days_remaining`.
 
@@ -34,10 +34,9 @@ And what only the pipeline knows, so the report no longer has to blend tabs:
 | `near_finish`, `will_return` | The same two flags as fv-dropout-reasons |
 | `fee_state` | Full paid · Pending · Overpaid |
 | `certificate_status` | Issued · Not issued |
-| `course_group_fv`, `source_group_fv` | The plugin's own reporting groups, beside the sheet's |
 
 `docs/kpi_definitions.md` lists which dashboard measure each plugin metric
-matches, and where the two group lists still differ.
+matches, and the group lists both sides use.
 
 ## Show them
 
