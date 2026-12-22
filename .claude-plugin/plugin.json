@@ -1,6 +1,6 @@
 {
   "name": "fv-analysis",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Institute analytics as resumable stages: a raw sheet becomes a PII-safe HTML report, pausing after every stage so the operator decides what happens next. Numbers are computed in Python and never by the model; a metric that cannot be computed is skipped with a reason.",
   "author": {
     "name": "Future Vision Computers Institute",
